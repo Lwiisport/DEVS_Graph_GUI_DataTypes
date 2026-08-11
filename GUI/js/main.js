@@ -356,13 +356,10 @@ function main(container) {
 
             // Populate components
             selectedCells.forEach(child => {
-                const childName = child.userObject?.model_name || 'unnamed';
-                const childId = child.userObject?.unique_id || child.getId();
-
-                group.userObject.json.model.components.push({
-                    model: childName,
-                    component_id: childId //changed to component_id instead of id to allow for retainment after a refresh
-                });
+                const component = buildComponentMetadataFromChild(child);
+                if (component) {
+                    group.userObject.json.model.components.push(component);
+                }
             });
 
             // Move the group on top of children
@@ -480,13 +477,10 @@ function main(container) {
 
             // Populate components as { model, id }
             selectedCells.forEach(child => {
-                const childName = child.userObject?.model_name || 'unnamed';
-                const childId = child.userObject?.unique_id || child.getId();
-
-                group.userObject.json.model.components.push({
-                    model: childName,
-                    id: childId
-                });
+                const component = buildComponentMetadataFromChild(child);
+                if (component) {
+                    group.userObject.json.model.components.push(component);
+                }
             });
 
             // Move the group on top of children
@@ -773,6 +767,43 @@ function main(container) {
         }
     }
 
+    function parseConstructorArgs(value) {
+        return (value || "")
+            .split(",")
+            .map(part => part.trim())
+            .filter(Boolean);
+    }
+
+    function buildComponentMetadataFromChild(child) {
+        if (!child?.userObject) return null;
+
+        const childObj = child.userObject;
+        const component = {
+            model: childObj.model_name || "",
+            component_id: childObj.unique_id || ""
+        };
+
+        const args = Array.isArray(childObj.args)
+            ? childObj.args.filter(Boolean)
+            : (typeof childObj.constructor_args === "string" && childObj.constructor_args.trim()
+                ? [childObj.constructor_args.trim()]
+                : []);
+
+        if (args.length > 0) {
+            component.args = args;
+        }
+
+        if (childObj.is_library) {
+            component.is_library = true;
+        }
+
+        if (childObj.header) {
+            component.header = childObj.header;
+        }
+
+        return component;
+    }
+
     function rebuildCoupledComponentsFromChildren(coupledCell) {
     if (!coupledCell || !coupledCell.userObject || !coupledCell.userObject.json?.model) return;
 
@@ -792,16 +823,8 @@ function main(container) {
             c.userObject &&
             (c.userObject.elementType === "atomicModel" || c.userObject.elementType === "coupledModel")
         )
-        .map(c => {
-            const childObj = c.userObject;
-
-            console.log("Rebuilding component from child:", childObj);
-
-            return {
-                model: childObj.model_name || "",
-                component_id: childObj.unique_id || ""
-            };
-        });
+        .map(c => buildComponentMetadataFromChild(c))
+        .filter(Boolean);
 
     coupledCell.userObject.json.model.components = components;
 }
@@ -853,10 +876,38 @@ function main(container) {
         modelInput.value = userObj.model_name;
         modelInput.classList.add("property-input");
 
+        const argsLabel = document.createElement("label");
+        argsLabel.textContent = "Constructor Args:";
+        const argsInput = document.createElement("input");
+        argsInput.type = "text";
+        argsInput.value = Array.isArray(userObj.args)
+            ? userObj.args.join(", ")
+            : (userObj.constructor_args || "");
+        argsInput.classList.add("property-input");
+
+        const libraryLabel = document.createElement("label");
+        libraryLabel.textContent = "Library component:";
+        const libraryInput = document.createElement("input");
+        libraryInput.type = "checkbox";
+        libraryInput.checked = Boolean(userObj.is_library);
+
+        const headerLabel = document.createElement("label");
+        headerLabel.textContent = "Header:";
+        const headerInput = document.createElement("input");
+        headerInput.type = "text";
+        headerInput.value = userObj.header || "";
+        headerInput.classList.add("property-input");
+
         wrapper.appendChild(idLabel);
         wrapper.appendChild(idInput);
         wrapper.appendChild(modelLabel);
         wrapper.appendChild(modelInput);
+        wrapper.appendChild(argsLabel);
+        wrapper.appendChild(argsInput);
+        wrapper.appendChild(libraryLabel);
+        wrapper.appendChild(libraryInput);
+        wrapper.appendChild(headerLabel);
+        wrapper.appendChild(headerInput);
         container.appendChild(wrapper);
 
         // Update events
@@ -871,6 +922,24 @@ function main(container) {
             userObj.model_name = modelInput.value.trim();
             syncParentCoupledComponentMetadata(cell);
             updateLabel();
+            markDirty();
+        });
+
+        argsInput.addEventListener("input", () => {
+            userObj.args = parseConstructorArgs(argsInput.value);
+            syncParentCoupledComponentMetadata(cell);
+            markDirty();
+        });
+
+        libraryInput.addEventListener("change", () => {
+            userObj.is_library = libraryInput.checked;
+            syncParentCoupledComponentMetadata(cell);
+            markDirty();
+        });
+
+        headerInput.addEventListener("input", () => {
+            userObj.header = headerInput.value.trim();
+            syncParentCoupledComponentMetadata(cell);
             markDirty();
         });
 
