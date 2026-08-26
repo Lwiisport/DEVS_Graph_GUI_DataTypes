@@ -83,6 +83,111 @@ function getAvailableTypes() {
         ...window.customDataTypes.map(t => t.name)
     ];
 }
+
+function createPortMarkerSvg(color = '#3b82f6', width = 8, height = 14) {
+    const svg = `
+        <svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">
+            <rect x="1" y="1" width="${width - 2}" height="${height - 2}" rx="2" fill="${color}" />
+        </svg>
+    `;
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg.trim());
+}
+
+function refreshPortMarkers(graph) {
+    if (!graph || !graph.getModel || !graph.addCellOverlay || !graph.removeCellOverlay) return;
+
+    const model = graph.getModel();
+    const collectCells = (node, out = []) => {
+        if (!node) return out;
+        const childCount = model.getChildCount(node);
+        for (let i = 0; i < childCount; i++) {
+            const child = model.getChildAt(node, i);
+            if (child) {
+                out.push(child);
+                collectCells(child, out);
+            }
+        }
+        return out;
+    };
+
+    const cells = collectCells(model.getRoot());
+
+    const addPortHoverLabel = (cell, overlay, portName, side) => {
+        const overlayShape = graph.getView().getState(cell)?.overlays?.get(overlay);
+        const overlayNode = overlayShape?.node;
+        if (!overlayNode) return;
+
+        mxEvent.addListener(overlayNode, 'mouseenter', () => {
+            const label = document.createElement('div');
+            label.textContent = portName;
+            label.style.position = 'fixed';
+            label.style.zIndex = '1000';
+            label.style.padding = '2px 6px';
+            label.style.background = '#ffffff';
+            label.style.border = '1px solid #9ca3af';
+            label.style.borderRadius = '3px';
+            label.style.color = '#111827';
+            label.style.font = '12px sans-serif';
+            label.style.whiteSpace = 'nowrap';
+            label.style.pointerEvents = 'none';
+            document.body.appendChild(label);
+
+            const bounds = overlayNode.getBoundingClientRect();
+            label.style.top = `${bounds.top + (bounds.height - label.offsetHeight) / 2}px`;
+            label.style.left = side === 'left'
+                ? `${bounds.left - label.offsetWidth - 4}px`
+                : `${bounds.right + 4}px`;
+            overlay.__devsHoverLabel = label;
+        });
+
+        mxEvent.addListener(overlayNode, 'mouseleave', () => {
+            overlay.__devsHoverLabel?.remove();
+            overlay.__devsHoverLabel = null;
+        });
+    };
+
+    cells.forEach(cell => {
+        if (!cell || typeof cell.isVertex !== 'function' || !cell.isVertex() || !(cell.isAtomicModel?.() || cell.isCoupledModel?.())) {
+            return;
+        }
+
+        const overlays = cell.__devsPortOverlays || [];
+        overlays.forEach(overlay => {
+            overlay.__devsHoverLabel?.remove();
+            graph.removeCellOverlay(cell, overlay);
+        });
+        cell.__devsPortOverlays = [];
+
+        const portModel = cell.userObject?.json?.model || {};
+        const inputs = Object.entries(portModel.x || {});
+        const outputs = Object.entries(portModel.y || {});
+
+        const inputMarkerImage = new mxImage(createPortMarkerSvg('#3b82f6', 8, 14), 8, 14);
+        const outputMarkerImage = new mxImage(createPortMarkerSvg('#ef4444', 8, 14), 8, 14);
+        const portSpacing = 18;
+
+        inputs.forEach(([name], index) => {
+            const overlay = new mxCellOverlay(inputMarkerImage, '');
+            overlay.align = mxConstants.ALIGN_LEFT;
+            overlay.verticalAlign = mxConstants.ALIGN_MIDDLE;
+            overlay.offset = new mxPoint(-8, (index - (inputs.length - 1) / 2) * portSpacing);
+            graph.addCellOverlay(cell, overlay);
+            cell.__devsPortOverlays.push(overlay);
+            addPortHoverLabel(cell, overlay, name, 'left');
+        });
+
+        outputs.forEach(([name], index) => {
+            const overlay = new mxCellOverlay(outputMarkerImage, '');
+            overlay.align = mxConstants.ALIGN_RIGHT;
+            overlay.verticalAlign = mxConstants.ALIGN_MIDDLE;
+            overlay.offset = new mxPoint(8, (index - (outputs.length - 1) / 2) * portSpacing);
+            graph.addCellOverlay(cell, overlay);
+            cell.__devsPortOverlays.push(overlay);
+            addPortHoverLabel(cell, overlay, name, 'right');
+        });
+    });
+}
+
 const markDirty = () => {
     window.autosaveGraphNow?.();
 };
@@ -138,16 +243,18 @@ function main(container) {
 
     // Create the graph inside the container
     const graph = new mxGraph(container);
+    refreshPortMarkers(graph);
+    graph.getModel().addListener(mxEvent.CHANGE, () => refreshPortMarkers(graph));
 
     // These for sure
     graph.setPanning(true);
-    graph.setConnectable(true);
+    graph.setConnectable(false);
     graph.setCellsMovable(true);
     graph.setCellsSelectable(true);
 
     // May want to change these later
     graph.setGridEnabled(false);            // snapping to grid
-    graph.setAllowDanglingEdges(true);     // whether edges must be connected on both ends
+    graph.setAllowDanglingEdges(false);    // coupling arrows are created from two ports
 
 
     // Graph selection via mouse dragging
@@ -1006,6 +1113,7 @@ function main(container) {
                     delete ports[name];
                     renderPorts(cell);
                     renderAddCouplingUI(cell);
+                    refreshPortMarkers(graph);
                     markDirty();
                 });
 
@@ -1079,6 +1187,7 @@ function main(container) {
             portNameInput.value = '';
             renderPorts(cell);
             renderAddCouplingUI(cell);
+            refreshPortMarkers(graph);
             markDirty();
         });
 
@@ -1800,6 +1909,44 @@ function main(container) {
         compFrom.onchange = populatePorts;
         compTo.onchange = populatePorts;
 
+        function getPortConstraint(portCell, portName, isOutput) {
+            const ports = isOutput ? portCell.getOutputPorts() : portCell.getInputPorts();
+            const portIndex = ports.findIndex(port => port.name === portName);
+            const geometry = portCell.geometry;
+            if (portIndex < 0 || !geometry || geometry.height === 0) return null;
+
+            const offset = (portIndex - (ports.length - 1) / 2) * 18;
+            return new mxConnectionConstraint(
+                new mxPoint(isOutput ? 1 : 0, 0.5 + offset / geometry.height),
+                false,
+                null,
+                isOutput ? 8 : -8
+            );
+        }
+
+        function addCouplingEdge(coupling) {
+            const sourceCell = getCellById(coupling.componentFrom);
+            const targetCell = getCellById(coupling.componentTo);
+            if (!sourceCell || !targetCell) return;
+
+            const sourceIsOutput = coupling.type !== "EIC";
+            const targetIsOutput = coupling.type === "EOC";
+            const sourceConstraint = getPortConstraint(sourceCell, coupling.portFrom, sourceIsOutput);
+            const targetConstraint = getPortConstraint(targetCell, coupling.portTo, targetIsOutput);
+            if (!sourceConstraint || !targetConstraint) return;
+
+            const edge = graph.insertEdge(
+                cell,
+                null,
+                '',
+                sourceCell,
+                targetCell,
+                'noEdgeStyle=1;rounded=0;endArrow=classic;'
+            );
+            graph.setConnectionConstraint(edge, sourceCell, true, sourceConstraint);
+            graph.setConnectionConstraint(edge, targetCell, false, targetConstraint);
+        }
+
         populateAll();
 
         document.getElementById("addCouplingBtn").onclick = () => {
@@ -1813,6 +1960,7 @@ function main(container) {
             };
             //console.log("Adding coupling:", coupling);
             addCouplingToModel(cell, coupling); // Save to model
+            addCouplingEdge(coupling);
             renderCouplings(cell);
         };
     }
@@ -2340,7 +2488,6 @@ function main(container) {
         lastDropX = null;
         lastDropY = null;
     });
-
 
 
     /////////////////////////////////////////////////////////////////////////////
