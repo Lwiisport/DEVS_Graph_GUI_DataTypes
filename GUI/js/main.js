@@ -251,6 +251,7 @@ function main(container) {
     graph.setConnectable(false);
     graph.setCellsMovable(true);
     graph.setCellsSelectable(true);
+    graph.isCellSelectable = cell => !cell?.isEdge?.();
 
     // May want to change these later
     graph.setGridEnabled(false);            // snapping to grid
@@ -1816,6 +1817,7 @@ function main(container) {
                     removeBtn.textContent = '-';
                     removeBtn.style.marginLeft = '8px';
                     removeBtn.addEventListener('click', () => {
+                        removeCouplingEdge(parentCell, c);
                         couplings.splice(idx, 1); // remove coupling from the model
                         renderCouplings(parentCell);
                         markDirty();
@@ -1835,6 +1837,12 @@ function main(container) {
         renderCouplingSection(model.eic, 'externalInputCouplingsHeader', 'externalInputCouplingsContent');
         renderCouplingSection(model.eoc, 'externalOutputCouplingsHeader', 'externalOutputCouplingsContent');
         renderCouplingSection(model.ic, 'internalCouplingsHeader', 'internalCouplingsContent');
+    }
+
+    function removeCouplingEdge(parentCell, coupling) {
+        const edges = graph.getModel().getChildEdges(parentCell) || [];
+        const edge = edges.find(candidate => candidate.__devsCoupling === coupling);
+        if (edge) graph.removeCells([edge]);
     }
 
 
@@ -1924,7 +1932,7 @@ function main(container) {
             );
         }
 
-        function addCouplingEdge(coupling) {
+        function addCouplingEdge(coupling, storedCoupling) {
             const sourceCell = getCellById(coupling.componentFrom);
             const targetCell = getCellById(coupling.componentTo);
             if (!sourceCell || !targetCell) return;
@@ -1945,6 +1953,7 @@ function main(container) {
             );
             graph.setConnectionConstraint(edge, sourceCell, true, sourceConstraint);
             graph.setConnectionConstraint(edge, targetCell, false, targetConstraint);
+            edge.__devsCoupling = storedCoupling;
         }
 
         populateAll();
@@ -1959,8 +1968,8 @@ function main(container) {
                 portTo: portTo.value.split('<')[0]
             };
             //console.log("Adding coupling:", coupling);
-            addCouplingToModel(cell, coupling); // Save to model
-            addCouplingEdge(coupling);
+            const storedCoupling = addCouplingToModel(cell, coupling); // Save to model
+            addCouplingEdge(coupling, storedCoupling);
             renderCouplings(cell);
         };
     }
@@ -1994,38 +2003,43 @@ function main(container) {
 
 
     function addCouplingToModel(parentCell, coupling) {
-        if (!parentCell || !coupling) return;
+        if (!parentCell || !coupling) return null;
 
         const model = parentCell.userObject?.json?.model;
-        if (!model) return;
+        if (!model) return null;
+
+        let storedCoupling = null;
 
         switch (coupling.type) {
             case 'EIC':
                 if (!model.eic) model.eic = [];
-                model.eic.push({
+                storedCoupling = {
                     port_from: coupling.portFrom,
                     port_to: coupling.portTo,
                     component_to: coupling.componentTo
-                });
+                };
+                model.eic.push(storedCoupling);
                 break;
 
             case 'EOC':
                 if (!model.eoc) model.eoc = [];
-                model.eoc.push({
+                storedCoupling = {
                     port_from: coupling.portFrom,
                     port_to: coupling.portTo,
                     component_from: coupling.componentFrom,
-                });
+                };
+                model.eoc.push(storedCoupling);
                 break;
 
             case 'IC':
                 if (!model.ic) model.ic = [];
-                model.ic.push({
+                storedCoupling = {
                     port_from: coupling.portFrom,
                     port_to: coupling.portTo,
                     component_from: coupling.componentFrom,
                     component_to: coupling.componentTo,
-                });
+                };
+                model.ic.push(storedCoupling);
                 break;
 
             default:
@@ -2033,6 +2047,7 @@ function main(container) {
         }
 
         markDirty();
+        return storedCoupling;
     }
 
 
